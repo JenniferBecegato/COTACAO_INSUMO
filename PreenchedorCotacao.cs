@@ -40,8 +40,11 @@ public static class PreenchedorCotacao
         return finalistas.Length == 1 ? (finalistas[0].Indice, false) : (0, true);
     }
 
-    public static bool EhFornecedor(string titulo)
+    public static bool EhFornecedor(string titulo, string? papel = null)
     {
+        // O título atual também deve ser válido: metadados antigos podem guardar
+        // o nome de um fornecedor em uma coluna renomeada para quantidade.
+        if (papel != null && !EhFornecedor(papel)) return false;
         string nome = ComparadorInsumos.NormalizarNome(titulo);
         return nome.Length > 0 && !nome.StartsWith("INSUMO", StringComparison.Ordinal) &&
             !nome.Contains("FORNECEDOR ANTERIOR") && !nome.Contains("FORNECEDOR MAIS EM CONTA") &&
@@ -89,7 +92,8 @@ public static class PreenchedorCotacao
                 string Papel(int coluna) => estrutura.PapeisColunas?[coluna - 1]
                     ?? aba.Cell(estrutura.LinhaCabecalho, coluna).GetString();
                 var fornecedores = Enumerable.Range(1, estrutura.UltimaColuna)
-                    .Where(c => c != estrutura.ColunaInsumos && EhFornecedor(Papel(c))).ToList();
+                    .Where(c => c != estrutura.ColunaInsumos &&
+                        EhFornecedor(aba.Cell(estrutura.LinhaCabecalho, c).GetString(), Papel(c))).ToList();
                 string nomeFornecedor = NormalizarFornecedor(dados.Fornecedor);
                 if (nomeFornecedor.Length == 0)
                     return new(0, 0, pendencias.Append("Fornecedor sem nome válido.").ToArray());

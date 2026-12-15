@@ -1,4 +1,4 @@
-using ClosedXML.Excel;
+﻿using ClosedXML.Excel;
 using OpenAI.Responses;
 
 #pragma warning disable OPENAI001
@@ -42,6 +42,21 @@ namespace COTACAO_INSUMO
         }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.D))
+            {
+                var tabela = painelConteudo.Controls.Find("tabelaCotacao", true)
+                    .OfType<DataGridView>().FirstOrDefault();
+                if (tabela?.ContainsFocus == true && tabela.CurrentCell is DataGridViewCell celulaAtual)
+                {
+                    if (tabela.EndEdit())
+                    {
+                        tabela.ClearSelection();
+                        foreach (DataGridViewCell celula in tabela.Rows[celulaAtual.RowIndex].Cells)
+                            celula.Selected = true;
+                    }
+                    return true;
+                }
+            }
             if (keyData == (Keys.Control | Keys.C) || keyData == (Keys.Control | Keys.X) ||
                 keyData == (Keys.Control | Keys.V))
             {
@@ -196,8 +211,96 @@ namespace COTACAO_INSUMO
 
 
 
-        private bool EhColunaFornecedorGrid(DataGridViewColumn coluna) =>
-            PreenchedorCotacao.EhFornecedor(coluna.Tag as string ?? coluna.HeaderText);
+        private sealed class ColunaCotacao : DataGridViewTextBoxColumn
+        {
+            internal int? LarguraManual;
+
+            public override object Clone()
+            {
+                var copia = (ColunaCotacao)base.Clone();
+                copia.LarguraManual = LarguraManual;
+                return copia;
+            }
+        }
+
+        private const string PropriedadeLarguras = "CotacaoGridWidths";
+
+        private static int?[] LerLargurasCotacao(XLWorkbook workbook)
+        {
+            if (workbook.CustomProperties.FirstOrDefault(p => p.Name == PropriedadeLarguras)?.Value
+                is not string json) return [];
+            try
+            {
+                return System.Text.Json.JsonSerializer.Deserialize<int?[]>(json) ?? [];
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return [];
+            }
+        }
+
+        private static void SalvarLargurasCotacao(XLWorkbook workbook, DataGridViewColumn[] ordenadas)
+        {
+            var larguras = ordenadas.Select(c => (c as ColunaCotacao)?.LarguraManual).ToArray();
+            workbook.CustomProperties.Delete(PropriedadeLarguras);
+            if (larguras.Any(l => l.HasValue))
+                workbook.CustomProperties.Add(PropriedadeLarguras,
+                    System.Text.Json.JsonSerializer.Serialize(larguras));
+        }
+
+        private static void DistribuirLargurasCotacao(DataGridView grade)
+        {
+            var fornecedores = new List<DataGridViewColumn>();
+            // A grade sem cabecalho de linha reserva um pixel para a borda da primeira celula.
+            int disponivel = grade.ClientSize.Width - 1;
+            var barra = grade.Controls.OfType<VScrollBar>().FirstOrDefault();
+            if (barra?.Visible == true) disponivel -= barra.Width;
+
+            foreach (var coluna in grade.Columns.Cast<DataGridViewColumn>()
+                .Where(c => c.Visible).OrderBy(c => c.DisplayIndex))
+            {
+                if (coluna is ColunaCotacao { LarguraManual: int larguraSalva })
+                {
+                    coluna.Width = larguraSalva;
+                    disponivel -= coluna.Width;
+                    continue;
+                }
+                string papel = NormalizarCabecalhoGrid(coluna.Tag as string ?? coluna.HeaderText);
+                bool laboratorio = coluna.Index == 1 && papel is "LABORATÓRIO" or "LABORATORIO";
+                if (!laboratorio && EhColunaFornecedorGrid(coluna))
+                {
+                    fornecedores.Add(coluna);
+                    continue;
+                }
+
+                coluna.Width = papel.StartsWith("INSUMO", StringComparison.Ordinal) ? 210
+                    : laboratorio || papel.Contains("FORNECEDOR ANTERIOR") ? 50
+                    : papel.Contains("FORNECEDOR MAIS EM CONTA") ? 110 : 90;
+                disponivel -= coluna.Width;
+            }
+
+            if (fornecedores.Count == 0) return;
+            // O DataGridView exige pelo menos dois pixels por coluna.
+            disponivel = Math.Max(2 * fornecedores.Count, disponivel);
+            int largura = Math.DivRem(disponivel, fornecedores.Count, out int sobra);
+            for (int i = 0; i < fornecedores.Count; i++)
+                fornecedores[i].Width = largura + (i < sobra ? 1 : 0);
+        }
+
+        private static bool EhColunaFornecedorGrid(DataGridViewColumn coluna) =>
+            PreenchedorCotacao.EhFornecedor(coluna.HeaderText, coluna.Tag as string);
+
+        private static bool EhColunaQuantidadeGrid(DataGridViewColumn coluna)
+        {
+            bool EhQuantidade(string titulo)
+            {
+                string nome = NormalizarCabecalhoGrid(titulo);
+                return nome.Contains("QUANTIDADE") || nome == "QTD" ||
+                    System.Text.RegularExpressions.Regex.IsMatch(nome, @"^GRAMAS?(?:$|[\s(/])");
+            }
+            return EhQuantidade(coluna.HeaderText) ||
+                (coluna.Tag is string papel && EhQuantidade(papel));
+        }
         private void AtualizarFornecedorMaisBaratoGrid(
       DataGridView dgv,
       int indiceLinha)
@@ -389,15 +492,8 @@ namespace COTACAO_INSUMO
                 celulaFornecedor.Value =
                     "";
 
-                celulaFornecedor.Style.BackColor =
-                    Color.FromArgb(
-                        24,
-                        24,
-                        24
-                    );
-
-                celulaFornecedor.Style.ForeColor =
-                    Color.White;
+                celulaFornecedor.Style.BackColor = Color.Empty;
+                celulaFornecedor.Style.ForeColor = Color.Empty;
 
                 return;
             }
@@ -416,7 +512,7 @@ namespace COTACAO_INSUMO
                 Color.Black;
         }
 
-        private string NormalizarCabecalhoGrid(
+        private static string NormalizarCabecalhoGrid(
     string? texto)
         {
             if (
@@ -4588,12 +4684,7 @@ namespace COTACAO_INSUMO
                     Name = "tabelaCotacao",
                     Dock = DockStyle.Fill,
 
-                    BackgroundColor =
-                        Color.FromArgb(
-                            18,
-                            18,
-                            18
-                        ),
+                    BackgroundColor = Color.White,
 
                     BorderStyle =
                         BorderStyle.None,
@@ -4680,15 +4771,8 @@ namespace COTACAO_INSUMO
             dgv.ColumnHeadersHeightSizeMode =
                 DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
 
-            dgv.DefaultCellStyle.BackColor =
-                Color.FromArgb(
-                    24,
-                    24,
-                    24
-                );
-
-            dgv.DefaultCellStyle.ForeColor =
-                Color.White;
+            dgv.DefaultCellStyle.BackColor = Color.White;
+            dgv.DefaultCellStyle.ForeColor = Color.Black;
 
             dgv.DefaultCellStyle.SelectionBackColor =
                 Color.FromArgb(
@@ -4809,6 +4893,7 @@ namespace COTACAO_INSUMO
                     }
                     catch (System.Text.Json.JsonException) { }
                 }
+                var largurasSalvas = LerLargurasCotacao(workbook);
                 string[]? papeisColunas = null;
                 var propriedadePapeis = workbook.CustomProperties
                     .FirstOrDefault(propriedade => propriedade.Name == "CotacaoGridRoles");
@@ -4824,18 +4909,6 @@ namespace COTACAO_INSUMO
                     }
                 }
 
-
-                // =====================================================
-                // CALCULAR LARGURAS
-                // =====================================================
-
-                // Até 26 colunas no total cabem na área disponível.
-                int larguraInsumo = 210;
-                int larguraFornecedorAnterior = 90;
-                int larguraQuantidade = 90;
-                int larguraMaisBarato = 110;
-                int larguraFornecedor = Math.Max(2,
-                    (dgv.ClientSize.Width - 500 - SystemInformation.VerticalScrollBarWidth - 2) / Math.Max(1, Math.Min(ultimaColuna, 26) - 4));
 
                 // =====================================================
                 // CABEÇALHOS
@@ -4864,8 +4937,7 @@ namespace COTACAO_INSUMO
                             $"Coluna {coluna}";
                     }
 
-                    DataGridViewTextBoxColumn novaColuna =
-                        new DataGridViewTextBoxColumn
+                    var novaColuna = new ColunaCotacao
                         {
                             Name =
                                 $"COL_{coluna}",
@@ -4881,40 +4953,12 @@ namespace COTACAO_INSUMO
                                 DataGridViewColumnSortMode.NotSortable
                         };
 
-                    // =================================================
-                    // LARGURAS
-                    // =================================================
+                    if (largurasSalvas.ElementAtOrDefault(coluna - 1) is int larguraSalva &&
+                        larguraSalva is >= 2 and <= 65536)
+                        novaColuna.LarguraManual = larguraSalva;
 
-                    if (coluna == 1)
-                    {
-                        // Nome do insumo
-                        novaColuna.Width =
-                            larguraInsumo;
-                    }
-                    else if (coluna == 2)
-                    {
-                        // Fornecedor anterior
-                        novaColuna.Width =
-                            larguraFornecedorAnterior;
-                    }
-                    else if (coluna == 3)
-                    {
-                        // Quantidade
-                        novaColuna.Width =
-                            larguraQuantidade;
-                    }
-                    else if (coluna == 4)
-                    {
-                        // Fornecedor mais barato
-                        novaColuna.Width =
-                            larguraMaisBarato;
-                    }
-                    else
-                    {
-                        // Fornecedores
-                        novaColuna.Width =
-                            larguraFornecedor;
-                    }
+                    if (EhColunaQuantidadeGrid(novaColuna))
+                        novaColuna.DefaultCellStyle.Format = "0";
 
                     dgv.Columns.Add(
                         novaColuna
@@ -5007,6 +5051,8 @@ namespace COTACAO_INSUMO
                         if (coresUsuario.TryGetValue($"{linhaExcel}:{coluna}", out int argb))
                         {
                             Color cor = Color.FromArgb(argb);
+                            // Planilhas antigas gravavam o fundo padrão como cor da célula.
+                            if (cor.ToArgb() == Color.FromArgb(24, 24, 24).ToArgb()) continue;
                             celulaGrid.Style.BackColor = cor;
                             celulaGrid.Style.ForeColor = ObterCorTexto(cor);
                         }
@@ -5094,6 +5140,18 @@ namespace COTACAO_INSUMO
             // =========================================================
             // ALTERAÇÃO MANUAL
             // =========================================================
+
+            dgv.CellFormatting += (s, e) =>
+            {
+                if (e.ColumnIndex < 0 || !EhColunaQuantidadeGrid(dgv.Columns[e.ColumnIndex]) || e.Value == null)
+                    return;
+                if (decimal.TryParse(Convert.ToString(e.Value, System.Globalization.CultureInfo.GetCultureInfo("pt-BR")),
+                    System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.GetCultureInfo("pt-BR"), out decimal quantidade))
+                {
+                    e.Value = quantidade.ToString("0", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+                    e.FormattingApplied = true;
+                }
+            };
 
             dgv.CellValueChanged +=
                 (s, e) =>
@@ -5199,42 +5257,15 @@ namespace COTACAO_INSUMO
             };
 
             bool ajustandoLarguras = false;
-            bool largurasPersonalizadas = false;
+            var largurasAntesDoAjuste = new Dictionary<DataGridViewColumn, int>();
 
             void AjustarLargurasFornecedores()
             {
-                // O grid mostra a barra automaticamente quando a largura total não cabe.
-                dgv.ScrollBars = ScrollBars.Both;
-                if (largurasPersonalizadas) return;
+                if (ajustandoLarguras || historico?.Restaurando == true) return;
                 try
                 {
                     ajustandoLarguras = true;
-                    var fornecedores = dgv.Columns.Cast<DataGridViewColumn>()
-                        .Where(EhColunaFornecedorGrid).ToArray();
-                    foreach (DataGridViewColumn coluna in dgv.Columns)
-                    {
-                        if (EhColunaFornecedorGrid(coluna)) continue;
-                        string papel = NormalizarCabecalhoGrid(coluna.Tag as string ?? coluna.HeaderText);
-                        coluna.Width = papel.StartsWith("INSUMO", StringComparison.Ordinal) ? 210
-                            : papel.Contains("FORNECEDOR MAIS EM CONTA") ? 110 : 90;
-                    }
-                    var fixas = dgv.Columns.Cast<DataGridViewColumn>()
-                        .Where(coluna => coluna.Visible && !EhColunaFornecedorGrid(coluna)).ToArray();
-                    fornecedores = fornecedores.Where(coluna => coluna.Visible)
-                        .OrderBy(coluna => coluna.DisplayIndex).ToArray();
-                    int quantidadeVisivel = fixas.Length + fornecedores.Length;
-                    // As 26 colunas incluem as colunas de identificação e os fornecedores.
-                    // As excedentes conservam a largura e ficam acessíveis pela barra horizontal.
-                    const int limiteColunasNaTela = 26;
-                    int fornecedoresNaTela = Math.Max(1,
-                        Math.Min(limiteColunasNaTela, quantidadeVisivel) - fixas.Length);
-                    int larguraFixa = fixas.Sum(coluna => coluna.Width);
-                    int disponivel = Math.Max(fornecedoresNaTela * 2, dgv.ClientSize.Width - larguraFixa
-                        - SystemInformation.VerticalScrollBarWidth - 2);
-                    int largura = Math.Max(2, disponivel / fornecedoresNaTela);
-                    int sobra = disponivel % fornecedoresNaTela;
-                    for (int i = 0; i < fornecedores.Length; i++)
-                        fornecedores[i].Width = largura + (i < sobra ? 1 : 0);
+                    DistribuirLargurasCotacao(dgv);
                 }
                 finally
                 {
@@ -5304,7 +5335,7 @@ namespace COTACAO_INSUMO
                 if (dialogo.ShowDialog(this) != DialogResult.OK) return;
                 dgv.EndEdit();
                 historico?.Confirmar();
-                var novaColuna = new DataGridViewTextBoxColumn
+                var novaColuna = new ColunaCotacao
                 {
                     Name = $"COL_{Guid.NewGuid():N}", HeaderText = titulo.Text.Trim(),
                     Tag = "FORNECEDOR", MinimumWidth = 2,
@@ -5359,11 +5390,9 @@ namespace COTACAO_INSUMO
                 RecalcularFornecedores();
                 MarcarAlteracao();
             });
-            var largurasAntesDoAjuste = new Dictionary<DataGridViewColumn, int>();
-            menuCabecalho.Items.Add("Ajustar ao nome da coluna", null, (s, e) =>
+            var ajustarAoNome = menuCabecalho.Items.Add("Ajustar ao nome da coluna", null, (s, e) =>
             {
                 if (colunaMenu == null || colunaMenu.DataGridView != dgv) return;
-                largurasPersonalizadas = true;
                 if (largurasAntesDoAjuste.Remove(colunaMenu, out int larguraAnterior))
                 {
                     colunaMenu.Width = larguraAnterior;
@@ -5376,6 +5405,14 @@ namespace COTACAO_INSUMO
                         TextRenderer.MeasureText(colunaMenu.HeaderText, fonte).Width + 24);
                 }
                 dgv.ScrollBars = ScrollBars.Both;
+            });
+            var larguraAutomatica = menuCabecalho.Items.Add("Restaurar largura automática", null, (s, e) =>
+            {
+                if (colunaMenu is not ColunaCotacao coluna || coluna.DataGridView != dgv) return;
+                coluna.LarguraManual = null;
+                largurasAntesDoAjuste.Remove(coluna);
+                AjustarLargurasFornecedores();
+                MarcarAlteracao();
             });
             menuCabecalho.Items.Add("Apagar coluna", null, (s, e) => ApagarColunasSelecionadas());
             ToolStripMenuItem trocarColuna = new ToolStripMenuItem("Trocar de lugar com");
@@ -5390,6 +5427,8 @@ namespace COTACAO_INSUMO
                     e.Cancel = true;
                     return;
                 }
+                larguraAutomatica.Enabled = colunaMenu is ColunaCotacao { LarguraManual: not null };
+                ajustarAoNome.Enabled = EhColunaFornecedorGrid(colunaMenu);
                 var origem = colunaMenu;
                 foreach (var destino in dgv.Columns.Cast<DataGridViewColumn>()
                     .OrderBy(coluna => coluna.DisplayIndex).Where(coluna => coluna != origem))
@@ -5429,16 +5468,16 @@ namespace COTACAO_INSUMO
             dgv.ColumnDisplayIndexChanged += (s, e) => MarcarAlteracao();
             dgv.ColumnWidthChanged += (s, e) =>
             {
-                if (!ajustandoLarguras && historico?.Restaurando != true)
+                if (!ajustandoLarguras && historico?.Restaurando != true &&
+                    e.Column is ColunaCotacao coluna)
                 {
-                    largurasPersonalizadas = true;
-                    historico?.Agendar();
+                    coluna.LarguraManual = coluna.Width;
+                    AjustarLargurasFornecedores();
+                    MarcarAlteracao();
                 }
             };
-            dgv.ColumnAdded += (s, e) =>
-            {
-                if (historico?.Restaurando != true) AjustarLargurasFornecedores();
-            };
+            foreach (var barra in dgv.Controls.OfType<VScrollBar>())
+                barra.VisibleChanged += (s, e) => AjustarLargurasFornecedores();
             dgv.SizeChanged += (s, e) => { AjustarLargurasFornecedores(); historico?.Sincronizar(); };
             AjustarLargurasFornecedores();
 
@@ -5477,99 +5516,15 @@ namespace COTACAO_INSUMO
                     "Pintar células"
                 );
 
-            var cores =
-                new[]
-                {
-            new
+            var cores = new[]
             {
-                Nome = "Vermelho",
-                Cor = Color.Red
-            },
-
-            new
-            {
-                Nome = "Azul",
-                Cor = Color.Blue
-            },
-
-            new
-            {
-                Nome = "Amarelo",
-                Cor = Color.Yellow
-            },
-
-            new
-            {
-                Nome = "Verde",
-                Cor = Color.Green
-            },
-
-            new
-            {
-                Nome = "Laranja",
-                Cor = Color.Orange
-            },
-
-            new
-            {
-                Nome = "Roxo",
-                Cor = Color.Purple
-            },
-
-            new
-            {
-                Nome = "Ciano",
-                Cor = Color.Cyan
-            },
-
-            new
-            {
-                Nome = "Magenta",
-                Cor = Color.Magenta
-            },
-
-            new
-            {
-                Nome = "Azul claro",
-                Cor = Color.LightBlue
-            },
-
-            new
-            {
-                Nome = "Verde claro",
-                Cor = Color.LightGreen
-            },
-
-            new
-            {
-                Nome = "Amarelo claro",
-                Cor = Color.LightYellow
-            },
-
-            new
-            {
-                Nome = "Rosa claro",
-                Cor = Color.LightPink
-            },
-
-            new
-            {
-                Nome = "Cinza claro",
-                Cor = Color.LightGray
-            },
-
-            new
-            {
-                Nome = "Branco",
-                Cor = Color.White
-            },
-
-            new
-            {
-                Nome = "Preto",
-                Cor = Color.Black
-            }
-                };
+                new { Nome = "Verde", Cor = Color.Green },
+                new { Nome = "Vermelho", Cor = Color.Red },
+                new { Nome = "Amarelo", Cor = Color.Yellow },
+                new { Nome = "Azul claro", Cor = Color.LightBlue },
+                new { Nome = "Laranja", Cor = Color.Orange },
+                new { Nome = "Roxo", Cor = Color.Purple }
+            };
 
             foreach (
                 var itemCor
@@ -5786,8 +5741,9 @@ namespace COTACAO_INSUMO
                 historicoTabelaAtivo = historico;
             }, () =>
             {
-                largurasPersonalizadas = true;
                 largurasAntesDoAjuste.Clear();
+                AjustarLargurasFornecedores();
+                historico?.Sincronizar();
                 temAlteracoes = true;
                 lblAlteracoes.Text = "● Alterações não salvas";
                 lblAlteracoes.ForeColor = Color.Gold;
@@ -5896,6 +5852,33 @@ namespace COTACAO_INSUMO
             Button btnFaltamComprar = CriarBotao("Insumos que faltam comprar", 285, 38);
             btnFaltamComprar.Location = new Point(15, 65);
             topo.Controls.Add(btnFaltamComprar);
+            Button btnOrdenarInsumos = CriarBotao("Ordenar insumos", 230, 38);
+            btnOrdenarInsumos.Location = new Point(325, 65);
+            topo.Controls.Add(btnOrdenarInsumos);
+            btnOrdenarInsumos.Click += (s, e) =>
+            {
+                if (!dgv.EndEdit() || dgv.Columns.Count == 0 || dgv.Rows.Count < 2) return;
+                historico?.Confirmar();
+                var ordemAnterior = dgv.Rows.Cast<DataGridViewRow>()
+                    .Select((linha, indice) => (linha, indice))
+                    .ToDictionary(item => item.linha, item => item.indice);
+                var comparador = StringComparer.Create(
+                    System.Globalization.CultureInfo.GetCultureInfo("pt-BR"), true);
+                dgv.Sort(Comparer<DataGridViewRow>.Create((a, b) =>
+                {
+                    string nomeA = Convert.ToString(a.Cells[0].Value)?.Trim() ?? "";
+                    string nomeB = Convert.ToString(b.Cells[0].Value)?.Trim() ?? "";
+                    // Mantém linhas vazias no final e a ordem dos nomes iguais.
+                    int resultado = (nomeA.Length == 0).CompareTo(nomeB.Length == 0);
+                    if (resultado == 0) resultado = comparador.Compare(nomeA, nomeB);
+                    return resultado != 0 ? resultado : ordemAnterior[a].CompareTo(ordemAnterior[b]);
+                }));
+                if (dgv.Rows.Cast<DataGridViewRow>().Any(linha => ordemAnterior[linha] != linha.Index))
+                {
+                    MarcarAlteracao();
+                    historico?.Confirmar();
+                }
+            };
             atualizarBotaoFaltamComprar = () => btnFaltamComprar.Text =
                 dgv.Rows.Cast<DataGridViewRow>().SelectMany(linha => linha.Cells.Cast<DataGridViewCell>())
                     .Any(celula => celula.Tag is PinturaFaltamComprar)
@@ -5999,7 +5982,7 @@ namespace COTACAO_INSUMO
                 lblArquivo.AutoSize = false;
                 lblArquivo.AutoEllipsis = true;
                 lblArquivo.Size = new Size(larguraTitulo, 20);
-                lblAlteracoes.Location = new Point(325, 65);
+                lblAlteracoes.Location = new Point(btnOrdenarInsumos.Right + 16, 65);
             }
             topo.Resize += (s, e) => AjustarAtalhoTabela();
             AjustarAtalhoTabela();
@@ -6260,6 +6243,7 @@ namespace COTACAO_INSUMO
                     dgv.EndEdit();
                     var colunasOrdenadas = dgv.Columns.Cast<DataGridViewColumn>()
                         .OrderBy(coluna => coluna.DisplayIndex).ToArray();
+                    SalvarLargurasCotacao(workbook, colunasOrdenadas);
                     workbook.CustomProperties.Delete("CotacaoGridRoles");
                     workbook.CustomProperties.Add("CotacaoGridRoles",
                         System.Text.Json.JsonSerializer.Serialize(colunasOrdenadas
@@ -6387,6 +6371,10 @@ namespace COTACAO_INSUMO
                                         .NumberFormat
                                         .Format =
                                         "0.0000";
+                                }
+                                else if (EhColunaQuantidadeGrid(colunasOrdenadas[coluna]))
+                                {
+                                    celulaExcel.Style.NumberFormat.Format = "0";
                                 }
                             }
 

@@ -82,17 +82,19 @@ internal static class TestesPreenchimento
         Check(Directory.GetFiles(pasta).Where(x => !arquivosAntes.Contains(x)).SequenceEqual(new[] { caminho }),
             "Nenhuma cópia de cotação ou arquivo temporário deve restar.");
 
-        foreach (bool comMetadados in new[] { false, true })
+        foreach (string tituloQuantidade in new[] { "GRAMAS", "QUANTIDADE (GR)" })
+        foreach (int tipoMetadados in new[] { 0, 1, 2 })
         {
-            string comGramas = Criar("quantidade-gramas-" + comMetadados, livro =>
+            string comGramas = Criar("quantidade-" + tituloQuantidade + "-" + tipoMetadados, livro =>
             {
                 var aba = livro.Worksheet(1);
-                aba.Cell(4, 5).Value = "GRAMAS";
+                aba.Cell(4, 5).Value = tituloQuantidade;
                 aba.Cell(5, 5).Value = .01m;
                 aba.Cell(5, 4).Value = "GRAMAS";
-                if (comMetadados)
+                if (tipoMetadados != 0)
                     livro.CustomProperties.Add("CotacaoGridRoles", System.Text.Json.JsonSerializer.Serialize(
-                        Enumerable.Range(1, 7).Select(c => aba.Cell(4, c).GetString()).ToArray()));
+                        Enumerable.Range(1, 7).Select(c => c == 5 && tipoMetadados == 2
+                            ? "FORNECEDOR ANTIGO" : aba.Cell(4, c).GetString()).ToArray()));
             });
             PreenchedorCotacao.Preencher(comGramas, Lote("GALENA", Item("AMORA", .2m)));
             using var livro = new XLWorkbook(comGramas);
